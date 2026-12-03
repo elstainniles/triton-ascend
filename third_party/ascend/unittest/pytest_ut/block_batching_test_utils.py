@@ -16,11 +16,11 @@ if PACKAGE not in sys.modules:
     package.__path__ = [str(Path(__file__).parents[2] / "backend")]
     sys.modules[PACKAGE] = package
 
-guard_module = importlib.import_module(PACKAGE + ".block_batching_guard")
+guard_module = importlib.import_module(PACKAGE + ".block_batching")
 
-report_module = importlib.import_module(PACKAGE + ".block_batching_report")
+report_module = importlib.import_module(PACKAGE + ".block_batching")
 
-worker_module = importlib.import_module(PACKAGE + ".block_batching_worker")
+worker_module = importlib.import_module(PACKAGE + ".block_batching")
 
 batching = importlib.import_module(PACKAGE + ".block_batching")
 
@@ -121,8 +121,8 @@ def bundle_environment(monkeypatch):
 
     report = {
         'compile_status': 'COMPILED_GUARDED', 'selected_axis': 0, 'owner': 'block_batching', 'guard':
-        rows_guard(4, None), 'candidate_factor': 3, 'implementation_version': batching.IMPLEMENTATION_VERSION,
-        'lane_width': 3, 'cv_mode': 'disabled'
+        rows_guard(4, None), 'candidate_factor': 3, 'implementation': batching._implementation_identity(), 'lane_width':
+        3, 'cv_mode': 'disabled'
     }
     base, candidate = Kernel('baseline'), Kernel('candidate', report)
     wrapper = batching.BatchKernel(base, candidate, batching.BatchRequest(3, 0), report, [0, 1, 2, 3])

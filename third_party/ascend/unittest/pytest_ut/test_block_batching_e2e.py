@@ -18,6 +18,15 @@ def pointwise(X, Y, N: tl.constexpr, B: tl.constexpr):
 
 
 @triton.jit
+def shared_row_add(X, W, Y, D, SX, SY, SCALE, B: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, B)
+    x = tl.load(X + row * SX + col, col < D, 0)
+    w = tl.load(W + col, col < D, 0)
+    tl.store(Y + row * SY + col, x + w * SCALE, col < D)
+
+
+@triton.jit
 def grid_values(Y):
     x, y, z = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     gx, gy, gz = tl.num_programs(0), tl.num_programs(1), tl.num_programs(2)
@@ -278,6 +287,58 @@ class TestVV:
         assert kernel.block_auto_selection['reason'] == 'LOWEST_TTIR_SCORE'
         assert kernel.block_auto_selection['selected_factor'] in (2, 4)
         assert_applied(kernel, kernel.block_auto_selection['selected_factor'])
+
+    @pytest.mark.parametrize('callable_grid', [False, True])
+    def test_cached_auto_f1_reuses_baseline_with_new_inputs(self, monkeypatch, callable_grid):
+        from triton.backends.ascend import block_batching
+        from unittest.mock import Mock
+        rows, width = 256, 512
+        x = torch.randn(rows, width, device='npu')
+        w = torch.randn(width, device='npu')
+        y = torch.empty_like(x)
+        grid = Mock(return_value=(rows, )) if callable_grid else (rows, )
+        kernel = shared_row_add[grid](x, w, y, width, width, width, 2., B=width)
+        torch.npu.synchronize()
+        assert kernel.block_auto_selection['selected_factor'] == 1
+        assert kernel.candidate is None
+        torch.testing.assert_close(y, x + w * 2., rtol=1.e-5, atol=1.e-5)
+        # Views, pointers and scalar data may change without changing ordinary
+        # JIT specialization. The baseline must receive this call's values.
+        storage = torch.randn(rows, width * 2, device='npu')
+        other = storage[:, :width]
+        out = torch.empty_like(storage)[:, :width]
+        forbidden = Mock(side_effect=AssertionError('cached F1 inspected an automatic launch contract'))
+        with monkeypatch.context() as scoped:
+            scoped.setattr(block_batching, '_argument', forbidden)
+            for scale in (3., 4., 5.):
+                result = shared_row_add[grid](other, w, out, width, width * 2, width * 2, scale, B=width)
+                assert result is kernel
+                torch.npu.synchronize()
+                torch.testing.assert_close(out, other + w * scale, rtol=1.e-5, atol=1.e-5)
+                assert result.last_launch['applied_factor'] == 1
+        if callable_grid:
+            assert grid.call_count == 4
+        assert forbidden.call_count == 0
+
+    def test_cached_auto_f1_graph_capture(self):
+        rows, width = 256, 512
+        x = torch.randn(rows, width, device='npu')
+        w = torch.randn(width, device='npu')
+        y = torch.empty_like(x)
+
+        def launch():
+            return shared_row_add[(rows, )](x, w, y, width, width, width, 2., B=width)
+
+        eager = launch()
+        torch.npu.synchronize()
+        assert eager.candidate is None
+        graph = torch.npu.NPUGraph()
+        with torch.npu.graph(graph):
+            captured = launch()
+        assert captured is eager.baseline
+        graph.replay()
+        torch.npu.synchronize()
+        torch.testing.assert_close(y, x + w * 2., rtol=1.e-5, atol=1.e-5)
 
     def test_small_grid_boundary_and_large_grid_cache_switch(self, monkeypatch):
         from triton.backends.ascend import block_batching

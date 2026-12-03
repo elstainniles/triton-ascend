@@ -73,13 +73,15 @@ from triton.backends.ascend.utils import (
     is_cann_version_at_least,
 )
 from triton.backends.ascend.driver import (NPUUtils)
-from triton.backends.ascend.block_batching import BatchRequest, IMPLEMENTATION_VERSION
-from triton.backends.ascend.block_batching_worker import BatchCompileError, BatchDecline, _active_attempt
-from triton.backends.ascend.block_batching_report import memory_compile_options as batching_memory_compile_options
-from triton.backends.ascend.block_batching_report import vv_layout_refusal as batching_vv_layout_refusal
-from triton.backends.ascend.block_batching_report import vv_computation_refusal as batching_vv_computation_refusal
-from triton.backends.ascend.block_batching_report import vv_memory_lowering_refusal as batching_vv_memory_lowering_refusal
-from triton.backends.ascend.block_batching_report import (
+from triton.backends.ascend.block_batching import (
+    BatchRequest,
+    BatchCompileError,
+    BatchDecline,
+    _active_attempt,
+    memory_compile_options as batching_memory_compile_options,
+    vv_layout_refusal as batching_vv_layout_refusal,
+    vv_computation_refusal as batching_vv_computation_refusal,
+    vv_memory_lowering_refusal as batching_vv_memory_lowering_refusal,
     VALIDATION_POLICY,
     CV_AUTO_BLOCKIFY_LOWERINGS,
     CV_MASKED_BATCH_LOWERINGS,
@@ -435,7 +437,7 @@ def make_ttir(mod, metadata, opt):
             _extents = ", ".join(f"{extent} : i32" for extent in opt.block_batching_grid)
             mod.set_attr("hacc.block_batching_grid", _builder.parse_attr(f"[{_extents}]"))
         batch_source = str(mod)
-        from .block_batching_report import _has_dot
+        from .block_batching import _has_dot
         cv = _has_dot(mod)
         layout_policy = "semantic_only" if cv else opt.block_batching_layout
         batch_matmul = opt.enable_hivm_batch_matmul
@@ -447,8 +449,6 @@ def make_ttir(mod, metadata, opt):
         _remove_attr = getattr(ascend.ir, "remove_attr", None)
         if _remove_attr is not None:
             _remove_attr(mod, "hacc.block_batching_grid")
-        if report.get("implementation_version") != opt.block_batching_implementation:
-            raise BatchCompileError("REWRITER_IMPLEMENTATION_MISMATCH", stage="ttir")
         if report.get("lane_width") != opt.block_batching_factor and report["compile_status"] == "REWRITTEN":
             raise BatchCompileError("CANDIDATE_LAYOUT_MISMATCH", stage="ttir")
         # Retain native evidence even when admission fails before layout.
@@ -468,11 +468,11 @@ def make_ttir(mod, metadata, opt):
         report["guard"]["axis"] = report["selected_axis"]
         if report.get("cv_lowering") in CV_MASKED_BATCH_LOWERINGS:
             report["guard"]["require_same_fractal_bounds"] = True
-            from .block_batching_guard import static_cv_mask_refusal
+            from .block_batching import static_cv_mask_refusal
             reason = static_cv_mask_refusal(report["guard"])
             if reason:
                 return BatchDecline(reason, "ttir")
-        from .block_batching_guard import bind_plan
+        from .block_batching import bind_plan
         bind_plan(report["guard"], batch_source)
         report["owner"] = "block_batching"
         refusal = batching_vv_computation_refusal(report)
@@ -924,7 +924,7 @@ def _save_npuir_debug_output(stdout_bytes: bytes, stderr_bytes: bytes, tmpdir: s
 
 
 def _run_vendor_npubin(cmd, env, opt, metadata, tmpdir, bin_path, *, cv_resources):
-    from .block_batching_vendor import classify_vendor_failure, require_candidate_binary
+    from .block_batching import classify_vendor_failure, require_candidate_binary
     report = metadata.get("block_batching")
     try:
         result = subprocess.run(cmd, env=env, capture_output=True, check=True)
@@ -1562,7 +1562,6 @@ class NPUOptions:
     # runtime grid dimensions change. VV permits partial final groups.
     block_batching_grid: Tuple[int] = None
     block_batching_layout: str = "auto"
-    block_batching_implementation: int = field(default=IMPLEMENTATION_VERSION, init=False)
     block_batching_backend_revision: str = field(default="", init=False)
     supported_fp8_dtypes: Tuple[str] = ("fp8e5", "fp8e4b15", "fp8e4nv", "fp8e4b8", "fp8e5b16")
     deprecated_fp8_dtypes: Tuple[str] = ()
@@ -2051,7 +2050,7 @@ class AscendBackend(BaseBackend):
     def compilation_cache_scope(self, src, key):
         from triton.runtime.cache import get_cache_manager
         if hasattr(src, "block_batching_source_hash") and _active_attempt.get() is None:
-            from .block_batching_worker import flat_cache
+            from .block_batching import flat_cache
             return flat_cache(key)
         return nullcontext(get_cache_manager(key))
 
@@ -2069,16 +2068,16 @@ class AscendBackend(BaseBackend):
         attempt = _active_attempt.get()
         if attempt is not None:
             return nullcontext(attempt.bind_writer(src, cache, options))
-        from .block_batching_worker import baseline_writer
+        from .block_batching import baseline_writer
         return baseline_writer(cache)
 
     def compile_bundle(self, src, options, compile_variant, *, env_vars=None):
         if options.get("block_batching_factor", 1) != 1:
             options = self.prepare_block_compile_options(options)
         if options.get("block_batching_factor") == "auto":
-            from .block_auto import compile_auto_bundle
+            from .block_batching import compile_auto_bundle
             return compile_auto_bundle(self, src, options, compile_variant, env_vars=env_vars)
-        from .block_batching_worker import compile_bundle
+        from .block_batching import compile_bundle
         return compile_bundle(self, src, options, compile_variant)
 
     def prepare_block_compile_options(self, values, *, cache=None):

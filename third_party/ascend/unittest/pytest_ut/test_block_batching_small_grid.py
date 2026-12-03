@@ -3,6 +3,7 @@
 import ast
 from contextvars import ContextVar
 import importlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -39,7 +40,10 @@ def jit_source(tmp_path_factory):
 
 @pytest.fixture
 def host(monkeypatch, jit_source):
-    knobs = SimpleNamespace(ascend=SimpleNamespace(compile_only=False),
+    knobs = SimpleNamespace(getenv=os.environ.get, ascend=SimpleNamespace(compile_only=False,
+                                                                          npu_compiler_path="compiler"),
+                            compilation=SimpleNamespace(always_compile=False,
+                                                        override=False), cache=SimpleNamespace(dir="cache"),
                             runtime=SimpleNamespace(launch_enter_hook=None, launch_exit_hook=None))
     namespace = dict(knobs=knobs, is_namedtuple=lambda value: False, JITCallable=type("JITCallable", (), {}))
     exec(compile(jit_source, "packaged-jit.py", "exec"), namespace)
@@ -102,7 +106,7 @@ def host(monkeypatch, jit_source):
                                                  lambda *a, **k: namespace["_run_jit_tail"](fn, *a, **k))
 
     return SimpleNamespace(run=run, events=events, state=state, fn=fn, batching=batching, backend=backend,
-                           properties=properties, scope=scope)
+                           properties=properties, scope=scope, knobs=knobs, namespace=namespace, tensor=tensor)
 
 
 @pytest.mark.parametrize("mode", ["aiv", "aic", "mix"])

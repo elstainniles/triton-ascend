@@ -101,8 +101,6 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
           mlir::triton::cfg::getBatchInactivePolicyName(
               descriptor.inactiveInputs)
               .str();
-      row["implementation_version"] =
-          mlir::triton::cfg::kBatchImplementationVersion;
       row["type_scope"] =
           "scalar/static-ranked; f16,bf16,f32,i1,i32,i64; default encoding";
       result.append(row);
@@ -163,8 +161,6 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
         report["location"] = result->location;
         report["operation"] = result->operation;
         report["context"] = result->context;
-        report["implementation_version"] =
-            mlir::triton::cfg::kBatchImplementationVersion;
         report["requested_factor"] = factor;
         report["requested_axis"] = axis;
         report["selected_axis"] = result->selectedAxis;
@@ -215,8 +211,6 @@ void init_triton_ascend_passes_ttir(py::module &&m) {
         result["context"] = report->context;
         result["layout_json"] = report->layoutJSON;
         result["computation_json"] = report->computationJSON;
-        result["implementation_version"] =
-            mlir::triton::cfg::kBatchImplementationVersion;
         result["operations"] = report->operations;
         return result;
       },

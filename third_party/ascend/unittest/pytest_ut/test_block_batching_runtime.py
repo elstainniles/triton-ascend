@@ -116,7 +116,7 @@ def test_dispatch_keeps_gate_order_and_schedule_grid(bundle_environment, monkeyp
         assert original_grid == grid
         return True, 'PROVEN_AT_RUNTIME'
 
-    report_module = importlib.import_module(PACKAGE + '.block_batching_report')
+    report_module = importlib.import_module(PACKAGE + '.block_batching')
     monkeypatch.setattr(report_module, 'validate_vv_loop_contract', lambda metadata: preserve)
     monkeypatch.setattr(guard_module, 'RuntimeGuard', lambda specification, factor: guard)
     env.wrapper = batching.BatchKernel(env.base, env.candidate, batching.BatchRequest(3, 0), env.report, [0, 1, 2, 3])
@@ -355,7 +355,7 @@ def boundary(packaged_entries, bundle_environment, monkeypatch):  # noqa: F811
     host.knobs.cache = SimpleNamespace(manager_class=None, remote_manager_class=None)
     cache = sys.modules['triton.runtime.cache']
     monkeypatch.setattr(cache, 'get_cache_key', cache_key, raising=False)
-    worker = importlib.import_module(PACKAGE + '.block_batching_worker')
+    worker = importlib.import_module(PACKAGE + '.block_batching')
     target = SimpleNamespace(arch='Ascend950')
 
     class Options(SimpleNamespace):
@@ -495,7 +495,7 @@ class TestSelectedDispatch(unittest.TestCase):
                                    run=lambda *args: self.events.append(args[4]))
 
         self.baseline, self.candidate = kernel('baseline'), kernel('candidate')
-        guard = importlib.import_module(package.__name__ + '.block_batching_guard')
+        guard = importlib.import_module(package.__name__ + '.block_batching')
         make_guard = patch.object(guard, 'RuntimeGuard', return_value=self.guard)
         make_guard.start()
         self.addCleanup(make_guard.stop)

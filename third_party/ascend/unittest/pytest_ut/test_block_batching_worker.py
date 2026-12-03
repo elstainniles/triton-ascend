@@ -14,14 +14,14 @@ pytestmark = pytest.mark.backend('native')
 
 # Isolated workers and atomic publication
 
-worker = importlib.import_module(PACKAGE + '.block_batching_worker')
+worker = importlib.import_module(PACKAGE + '.block_batching')
 
 
 def test_frozen_worker_source_keeps_function_optional(tmp_path):
     import triton
     from triton.compiler.compiler import ASTSource
     from triton.runtime.jit import JITFunction
-    FrozenSource = importlib.import_module(PACKAGE + '.block_batching_source').FrozenSource
+    FrozenSource = importlib.import_module(PACKAGE + '.block_batching')._frozen_source_type()
 
     @triton.jit
     def kernel(x):
@@ -102,9 +102,9 @@ def test_worker_bootstrap_report_roundtrip(tmp_path, monkeypatch):
     fake.mkdir(parents=True)
     for package in (fake, fake.parent, fake.parent.parent):
         (package / '__init__.py').touch()
-    (fake / 'block_batching_worker.py').write_text(Path(worker.__file__).read_text())
+    (fake / 'block_batching.py').write_text(Path(worker.__file__).read_text())
     (fake / '__init__.py').write_text('''
-from . import block_batching_worker as worker
+from . import block_batching as worker
 import os, resource
 assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
 def native(operation, body, directory):
@@ -172,13 +172,17 @@ def test_failure_classification(compile_errors):
     assert state == 'InternalError' and 'LLVM ERROR' in payload['message']
 
 
-def test_checked_generation_rejects_lost_or_changed_binary(tmp_path):
+def test_checked_generation_rejects_lost_or_changed_binary(tmp_path, monkeypatch):
     metadata, binary = tmp_path / 'f.json', tmp_path / 'f.npubin'
     metadata.write_text('{}')
     binary.write_bytes(b'\x7fELFartifact')
     files = {path.name: str(path) for path in (metadata, binary)}
     manifest = worker._artifact_manifest(files, tmp_path, 'v')
     assert worker._checked_group(manifest, tmp_path, 'v', 'f') == files
+    with monkeypatch.context() as scoped:
+        scoped.setattr(worker, '_implementation_identity', lambda: 'changed-source')
+        with pytest.raises(worker.BatchCompileError, match='manifest identity'):
+            worker._checked_group(manifest, tmp_path, 'v', 'f')
     binary.write_bytes(b'\x7fELFcorrupt')
     with pytest.raises(worker.BatchCompileError, match='InvalidArtifact'):
         worker._checked_group(manifest, tmp_path, 'v', 'f')
@@ -243,7 +247,7 @@ def test_decline_cache_reuses_exact_attempt_and_retries_stale_entries(decline_co
     path = Path(first.get_file(worker._DECLINE))
     stored = json.loads(path.read_text())
     for corrupt in ('{', json.dumps(dict(stored, variant='wrong')), json.dumps(dict(stored, digest='wrong')),
-                    json.dumps(dict(stored, version=True))):
+                    json.dumps(dict(stored, implementation='stale-source'))):
         path.write_text(corrupt)
         compile_factor()
     assert len(calls) == 8
@@ -408,7 +412,7 @@ def test_binding_before_index_publish_and_listener_afterwards(bundle_environment
     fake_api.CompiledKernel = lambda *args: candidate
     fake_api._notify_compilation_listener = lambda listener, **kwargs: listener(**kwargs)
     monkeypatch.setitem(sys.modules, 'triton.compiler.compiler', fake_api)
-    report_module = importlib.import_module(PACKAGE + '.block_batching_report')
+    report_module = importlib.import_module(PACKAGE + '.block_batching')
     monkeypatch.setattr(report_module, 'validated_candidate_report', lambda *args: dict(env.report))
     env.knobs.compilation = SimpleNamespace(listener=lambda **kwargs: events.append(('listener', kwargs['cache_hit'])))
     compiler = worker.CandidateCompiler(
@@ -532,7 +536,7 @@ def test_only_marked_launcher_abi_mismatch_selects_baseline(bundle_environment, 
 
 
 def test_report_validation_returns_capability_value_or_raises_internal_error():
-    report = importlib.import_module(PACKAGE + '.block_batching_report')
+    report = importlib.import_module(PACKAGE + '.block_batching')
     unsupported = dict(block_batching={'cv_mode': 'disabled'}, mix_mode='aic', workspace_size=0)
     assert report.validate_compilation_result(unsupported).reason == 'UNSUPPORTED_FINAL_EXECUTION_MODE'
     assert 'compile_status' not in unsupported['block_batching']
@@ -790,9 +794,9 @@ def test_analysis_listener_requires_normal_worker_exit(tmp_path, monkeypatch, te
     fake.mkdir(parents=True)
     for package in (fake, fake.parent, fake.parent.parent):
         (package / '__init__.py').touch()
-    (fake / 'block_batching_worker.py').write_text(Path(worker.__file__).read_text())
+    (fake / 'block_batching.py').write_text(Path(worker.__file__).read_text())
     (fake / '__init__.py').write_text(f"""
-from . import block_batching_worker as worker
+from . import block_batching as worker
 import os, resource, signal
 def terminate(operation, body, directory):
     assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
@@ -873,7 +877,7 @@ def test_worker_private_group_and_stage_outcome(tmp_path, monkeypatch, compile_e
 
 # Vendor resource failures versus internal errors
 
-vendor = importlib.import_module(PACKAGE + '.block_batching_vendor')
+vendor = importlib.import_module(PACKAGE + '.block_batching')
 
 OVERFLOW = b'ub overflow, requires 3072256 bits while 1572864 bits available!'
 
@@ -972,7 +976,7 @@ def test_a3_mixed_ub_and_fusion_failure_falls_back(bundle_environment, monkeypat
                         SimpleNamespace(CompiledKernel=object, _notify_compilation_listener=object))
 
     def fail(*args):
-        request = dict(protocol=worker._PROTOCOL, id='request', identity='hash', operation='compile')
+        request = dict(protocol=worker._implementation_identity(), id='request', identity='hash', operation='compile')
         worker.CompileOutcome(request, dict(request, status=status, payload=payload))
 
     monkeypatch.setattr(compiler, '_variant', fail)
@@ -1088,7 +1092,7 @@ def test_multiline_bisheng_capacity_message():
 
 @pytest.mark.parametrize('empty', [True, False])
 def test_success_without_candidate_object_is_internal(tmp_path, empty):
-    error_type = importlib.import_module(PACKAGE + '.block_batching_worker').BatchCompileError
+    error_type = importlib.import_module(PACKAGE + '.block_batching').BatchCompileError
     output = tmp_path / 'kernel.o'
     if empty:
         output.touch()

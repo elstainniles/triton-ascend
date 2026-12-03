@@ -380,7 +380,7 @@ class TestSelectionCache(unittest.TestCase):
 
     def setUp(self):
         from triton import knobs
-        from triton.backends.ascend import block_auto
+        from triton.backends.ascend import block_batching as block_auto
         self.auto = block_auto
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -452,7 +452,7 @@ class TestSelectionCache(unittest.TestCase):
                 self.assertFalse(self.auto._cacheable_selection(report))
 
     def test_audited_deterministic_outcomes_are_cached_without_a_priced_baseline(self):
-        from triton.backends.ascend.block_batching_worker import _CACHEABLE_DECLINES, _DETERMINISTIC_MODEL_LIMITS
+        from triton.backends.ascend.block_batching import _CACHEABLE_DECLINES, _DETERMINISTIC_MODEL_LIMITS
         # A kernel the model cannot price reaches the same verdict every time,
         # so the decision persists instead of being rediscovered per process.
         report = selection_report(1)
@@ -579,7 +579,7 @@ class TestRankedRecovery(unittest.TestCase):
 
     def run_selection(self, *, selected=4, decline=False, failure=None, arch="Ascend950", saved=None, binary_hit=True,
                       baseline_error=None):
-        from triton.backends.ascend import block_auto as dispatch, block_batching_worker as worker
+        from triton.backends.ascend import block_batching as dispatch, block_batching as worker
         backend = Mock(target=GPUTarget("npu", arch, 32))
         backend.parse_options.side_effect = lambda options: SimpleNamespace(block_batching_backend_revision="test", **
                                                                             options)
@@ -659,7 +659,7 @@ class TestRankedRecovery(unittest.TestCase):
         saved.restore_ttir.assert_called_once()
 
     def test_evicted_binary_and_ttir_reselect(self):
-        from triton.backends.ascend import block_auto
+        from triton.backends.ascend import block_batching as block_auto
         saved = Mock(load=lambda: selection_report(), restore_ttir=Mock(side_effect=block_auto._SelectionMiss))
         result, events = self.run_selection(selected=2, saved=saved, binary_hit=False)
         self.assertEqual(events, ["f1", "binary-hit", "ttir", "f1", 2])
@@ -726,7 +726,7 @@ class TestRankedRecovery(unittest.TestCase):
                 self.assertEqual(result["selected_factor"], 2)
 
     def test_abnormal_worker_exits_do_not_masquerade_as_declines(self):
-        from triton.backends.ascend.block_batching_worker import BatchCompileError
+        from triton.backends.ascend.block_batching import BatchCompileError
         for kind in ("Signal", "InternalError"):
             with self.subTest(kind=kind), self.assertRaises(BatchCompileError) as caught:
                 self.run_selection(failure=kind)
@@ -738,7 +738,7 @@ class TestRankedRecovery(unittest.TestCase):
         self.assertEqual(result["failure_kind"], "Timeout")
 
     def test_auto_does_not_retry_a_rejected_layout(self):
-        from triton.backends.ascend import block_batching_worker as worker
+        from triton.backends.ascend import block_batching as worker
         compiler = worker.CandidateCompiler(Mock(), Mock(), {})
         decline = dict(reason="LAYOUT_TARGET_RESOURCE_REJECTED", stage="npubin", diagnostic="UB capacity exceeded",
                        factor=4, axis=0)
@@ -1114,7 +1114,7 @@ class TestHostIntegration(unittest.TestCase):
         self.assertNotIn("bind", self.calls)
         self.assertEqual(len([item for item in self.calls if isinstance(item, tuple)]), 1)
 
-    def test_equivalent_auto_decisions_share_device_handle_and_identity(self):
+    def test_auto_initialization_preserves_each_decision_without_formatting_reports(self):
         cache = {}
 
         class Report(dict):
@@ -1138,12 +1138,12 @@ class TestHostIntegration(unittest.TestCase):
             self.assertIs(self.dispatch.initialize_auto_kernel(cache, first), first)
             self.assertIs(self.dispatch.initialize_auto_kernel(cache, first), first)
             first._init_handles.assert_called_once()
-            self.assertEqual(len(representations), 2)
-            self.assertIs(self.dispatch.initialize_auto_kernel(cache, second), first)
-            self.assertIs(self.dispatch.initialize_auto_kernel(cache, second), first)
-            self.assertEqual(len(representations), 4)
-            self.assertEqual(first._init_handles.call_count, 2)
-            second._init_handles.assert_not_called()
+            self.assertEqual(len(representations), 0)
+            self.assertIs(self.dispatch.initialize_auto_kernel(cache, second), second)
+            self.assertIs(self.dispatch.initialize_auto_kernel(cache, second), second)
+            self.assertEqual(len(representations), 0)
+            first._init_handles.assert_called_once()
+            second._init_handles.assert_called_once()
             # A different device/native cache cannot reuse the previous handle.
             self.assertIs(self.dispatch.initialize_auto_kernel({}, second), second)
             changed = Kernel()
